@@ -33,16 +33,16 @@ namespace Barrage
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static void AddComponent(this World world, Entity entity, object value)
+        public static bool AddComponent(this World world, Entity entity, object value)
         {
-            ComponentRegistry.GetNonGenericDelegates(value.GetType())
+            return ComponentRegistry.GetNonGenericDelegates(value.GetType())
                 .AddComponent(world, entity, value);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static void RemoveComponent(this World world, Entity entity, Type type)
+        public static bool RemoveComponent(this World world, Entity entity, Type type)
         {
-            ComponentRegistry.GetNonGenericDelegates(type)
+            return ComponentRegistry.GetNonGenericDelegates(type)
                 .RemoveComponent(world, entity);
         }
 
