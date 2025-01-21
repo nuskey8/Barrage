@@ -182,6 +182,62 @@ public partial class World : IDisposable
         events.GetOnComponentRemoved<T>()?.Invoke(entity, ref component);
     }
 
+    public void RemoveComponent(Entity entity, ReadOnlySpan<ComponentType> componentTypes)
+    {
+        ThrowIfDisposed();
+
+        ref var slot = ref entityStorage.GetSlot(entity);
+        foreach (var type in componentTypes)
+        {
+            if (!slot.Archetype.HasComponent(type))
+            {
+                ThrowHelper.ThrowComponentHasNotBeenAddedToEntity(type.Type);
+            }
+        }
+
+        // Create new archetype
+        using var newComponents = new PooledList<ComponentType>();
+
+        // 1. Create bitset
+        Span<byte> bitSet = stackalloc byte[ComponentRegistry.Count / 8 + 1];
+        foreach (var type in componentTypes)
+        {
+            if (!slot.Archetype.HasComponent(type)) ThrowHelper.ThrowArchetypeDoesNotHaveComponent(type.Type);
+
+            var byteIndex = type.Id / 8;
+            var bitOffset = type.Id % 8;
+            bitSet[byteIndex] |= (byte)(1 << bitOffset);
+        }
+
+        // 2. check bitset
+        foreach (var type in slot.Archetype.GetComponentTypes())
+        {
+            var byteIndex = type.Id / 8;
+            var bitOffset = type.Id % 8;
+            if ((bitSet[byteIndex] & (1 << bitOffset)) == 0)
+            {
+                newComponents.Add(type);
+            }
+        }
+
+        var newArchetype = CreateArchetype(newComponents.AsSpan());
+
+        // Move entity
+        var srcChunk = slot.GetChunk();
+        var dstChunk = newArchetype.GetOrCreateLastChunk();
+
+        dstChunk.Add(entity);
+        ArchetypeChunk.CopyTo(srcChunk, dstChunk, slot.EntityIndex, dstChunk.Count - 1);
+
+        MoveEntitySlot(ref slot, srcChunk, dstChunk);
+
+        // Callback
+        foreach (var type in componentTypes)
+        {
+            events.GetCallComponentRemovedHandler(type)?.Invoke(this, entity);
+        }
+    }
+
     void RemoveComponentCore<T>(Entity entity, out T component)
         where T : unmanaged
     {
