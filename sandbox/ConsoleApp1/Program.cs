@@ -23,6 +23,9 @@ world.SetComponent<Name>(entity2, new("E2"));
 world.SetComponent<Name>(entity3, new("E3"));
 
 var entity4 = world.CreateEntity();
+world.AddComponent<ComponentA>(entity4);
+world.AddComponent<ComponentB>(entity4);
+world.AddComponent<ComponentC>(entity4);
 world.AddComponent<Name>(entity4, new("E4"));
 
 var entity5 = world.CreateEntity();
@@ -40,7 +43,7 @@ foreach (var chunk in world.QueryChunks()
     }
 }
 
-world.RemoveComponent<Name>(entity4);
+world.RemoveComponent(entity4, [typeof(Name), typeof(ComponentA)]);
 
 using var query = new EntityQuery()
     .WithAll<Name, ComponentA, ComponentB, ComponentC>()

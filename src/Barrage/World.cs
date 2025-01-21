@@ -192,13 +192,12 @@ public partial class World : IDisposable
 
         // Create new archetype
         using var newComponents = new PooledList<ComponentType>();
+        using var managedComponentsRemoved = new PooledList<ManagedComponent<object>>();
 
         // 1. Create bitset
         Span<byte> bitSet = stackalloc byte[ComponentRegistry.Count / 8 + 1];
         foreach (var type in componentTypes)
         {
-            if (!slot.Archetype.HasComponent(type)) ThrowHelper.ThrowArchetypeDoesNotHaveComponent(type.Type);
-
             var byteIndex = type.Id / 8;
             var bitOffset = type.Id % 8;
             bitSet[byteIndex] |= (byte)(1 << bitOffset);
@@ -213,6 +212,14 @@ public partial class World : IDisposable
             {
                 newComponents.Add(type);
             }
+            else
+            {
+                if (type.IsManagedComponent)
+                {
+                    var managedComponent = Unsafe.Add(ref Unsafe.As<byte, ManagedComponent<object>>(ref slot.GetChunk().GetComponentReference(type)), slot.EntityIndex);
+                    managedComponentsRemoved.Add(managedComponent);
+                }
+            }
         }
 
         var newArchetype = CreateArchetype(newComponents.AsSpan());
@@ -224,12 +231,21 @@ public partial class World : IDisposable
         dstChunk.Add(entity);
         ArchetypeChunk.CopyTo(srcChunk, dstChunk, slot.EntityIndex, dstChunk.Count - 1);
 
-        MoveEntitySlot(ref slot, srcChunk, dstChunk);
-
-        // Callback
+        // Invoke events
         foreach (var type in componentTypes)
         {
             events.GetCallComponentRemovedHandler(type)?.Invoke(this, entity);
+        }
+
+        MoveEntitySlot(ref slot, srcChunk, dstChunk);
+
+        // Remove managed components
+        foreach (var managedComponent in managedComponentsRemoved.AsSpan())
+        {
+            if (managedComponent.HasValue)
+            {
+                managedComponentStorage.RemoveAt(managedComponent.Index);
+            }
         }
     }
 
@@ -271,10 +287,10 @@ public partial class World : IDisposable
         dstChunk.Add(entity);
         ArchetypeChunk.CopyTo(srcChunk, dstChunk, slot.EntityIndex, dstChunk.Count - 1);
 
-        MoveEntitySlot(ref slot, srcChunk, dstChunk);
-
         // Invoke events
         events.GetOnComponentRemoved<T>()?.Invoke(entity, ref component);
+
+        MoveEntitySlot(ref slot, srcChunk, dstChunk);
 
         return true;
     }
