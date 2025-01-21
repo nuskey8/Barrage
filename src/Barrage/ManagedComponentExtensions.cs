@@ -12,6 +12,13 @@ public static class ManagedComponentExtensions
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool HasComponent<T>(this World world, Entity entity)
+        where T : class
+    {
+        return world.HasComponent<ManagedComponent<T>>(entity);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static T GetComponent<T>(this World world, Entity entity)
         where T : class
     {
