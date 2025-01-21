@@ -57,6 +57,16 @@ public class WorldTests
     }
 
     [Test]
+    public void Test_SetComponent_Unmanaged_NonGeneric()
+    {
+        var entity = world.CreateEntity([typeof(TestComponent)]);
+        world.SetComponent(entity, (object)new TestComponent() { Value = 10 });
+
+        Assert.That(world.GetComponent<TestComponent>(entity).Value, Is.EqualTo(10));
+        Assert.That(((TestComponent)world.GetComponent(entity, typeof(TestComponent))).Value, Is.EqualTo(10));
+    }
+
+    [Test]
     public void Test_SetComponent_Managed()
     {
         var entity = world.CreateEntity([typeof(TestManagedComponent)]);
@@ -66,11 +76,33 @@ public class WorldTests
     }
 
     [Test]
+    public void Test_SetComponent_Managed_NonGeneric()
+    {
+        var entity = world.CreateEntity([typeof(TestManagedComponent)]);
+        world.SetComponent(entity, (object)new TestManagedComponent() { Value = "foo" });
+
+        Assert.That(world.GetComponent<TestManagedComponent>(entity).Value, Is.EqualTo("foo"));
+        Assert.That(((TestManagedComponent)world.GetComponent(entity, typeof(TestManagedComponent))).Value, Is.EqualTo("foo"));
+    }
+
+    [Test]
     public void Test_AddComponent_Single_Unmanaged()
     {
         var entity = world.CreateEntity();
 
         var success = world.AddComponent(entity, new TestComponent() { Value = 10 });
+        Assert.That(success);
+
+        var a = world.GetComponent<TestComponent>(entity);
+        Assert.That(a.Value, Is.EqualTo(10));
+    }
+
+    [Test]
+    public void Test_AddComponent_Single_Unmanaged_NonGeneric()
+    {
+        var entity = world.CreateEntity();
+
+        var success = world.AddComponent(entity, (object)new TestComponent() { Value = 10 });
         Assert.That(success);
 
         var a = world.GetComponent<TestComponent>(entity);
@@ -90,6 +122,18 @@ public class WorldTests
     }
 
     [Test]
+    public void Test_AddComponent_Single_Managed_NonGeneric()
+    {
+        var entity = world.CreateEntity();
+
+        var success = world.AddComponent(entity, (object)new TestManagedComponent() { Value = "Foo" });
+        Assert.That(success);
+
+        var a = world.GetComponent<TestManagedComponent>(entity);
+        Assert.That(a.Value, Is.EqualTo("Foo"));
+    }
+
+    [Test]
     public void Test_AddComponent_Multiple()
     {
         var entity = world.CreateEntity();
@@ -98,13 +142,23 @@ public class WorldTests
         Assert.That(world.HasComponent<TestComponent>(entity), Is.True);
         Assert.That(world.HasComponent<TestManagedComponent>(entity), Is.True);
     }
-
+    
     [Test]
     public void Test_RemoveComponent_Single_Unmanaged()
     {
         var entity = world.CreateEntity([typeof(TestComponent)]);
 
         var success = world.RemoveComponent<TestComponent>(entity);
+        Assert.That(success);
+        Assert.That(world.HasComponent<TestComponent>(entity), Is.False);
+    }
+
+    [Test]
+    public void Test_RemoveComponent_Single_Unmanaged_NonGeneric()
+    {
+        var entity = world.CreateEntity([typeof(TestComponent)]);
+
+        var success = world.RemoveComponent(entity, typeof(TestComponent));
         Assert.That(success);
         Assert.That(world.HasComponent<TestComponent>(entity), Is.False);
     }
@@ -117,6 +171,20 @@ public class WorldTests
         world.SetComponent(entity, component);
 
         var success = world.RemoveComponent<TestManagedComponent>(entity);
+        Assert.That(success);
+        Assert.That(world.HasComponent<TestManagedComponent>(entity), Is.False);
+
+        Assert.That(component.IsDisposed);
+    }
+
+    [Test]
+    public void Test_RemoveComponent_Single_Managed_NonGeneric()
+    {
+        var entity = world.CreateEntity([typeof(TestManagedComponent)]);
+        var component = new TestManagedComponent();
+        world.SetComponent(entity, component);
+
+        var success = world.RemoveComponent(entity, typeof(TestManagedComponent));
         Assert.That(success);
         Assert.That(world.HasComponent<TestManagedComponent>(entity), Is.False);
 
