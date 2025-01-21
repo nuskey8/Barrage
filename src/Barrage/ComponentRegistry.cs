@@ -36,8 +36,8 @@ internal static class ComponentRegistry
     {
         public required readonly TryGetComponentDelegate TryGetComponent { get; init; }
         public required readonly Action<World, Entity, object> SetComponent { get; init; }
-        public required readonly Action<World, Entity, object> AddComponent { get; init; }
-        public required readonly Action<World, Entity> RemoveComponent { get; init; }
+        public required readonly Func<World, Entity, object, bool> AddComponent { get; init; }
+        public required readonly Func<World, Entity, bool> RemoveComponent { get; init; }
     }
 
     static ushort currentId;

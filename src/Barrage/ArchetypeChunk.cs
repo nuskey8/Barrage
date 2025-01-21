@@ -71,11 +71,6 @@ public sealed class ArchetypeChunk(Archetype archetype)
             ref var srcComponentRef = ref Unsafe.Add(ref GetComponentReference(type), tail * type.Size);
             ref var dstComponentRef = ref Unsafe.Add(ref GetComponentReference(type), index * type.Size);
 
-            if (type.IsManagedComponent)
-            {
-                Archetype.managedComponentStorage.RemoveAt(Unsafe.As<byte, ManagedComponent<object>>(ref dstComponentRef).Index);
-            }
-
             Unsafe.CopyBlock(ref dstComponentRef, ref srcComponentRef, (uint)type.Size);
         }
     }

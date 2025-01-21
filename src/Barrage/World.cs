@@ -118,7 +118,7 @@ public partial class World : IDisposable
         return slot.Archetype;
     }
 
-    public void AddComponent<T>(Entity entity, in T component = default)
+    public bool AddComponent<T>(Entity entity, in T component = default)
         where T : unmanaged
     {
         ThrowIfDisposed();
@@ -129,7 +129,7 @@ public partial class World : IDisposable
         if (slot.Archetype.HasComponent<T>())
         {
             slot.Archetype.UnsafeSetComponent(ref slot, component);
-            return;
+            return false;
         }
 
         // Create new archtype
@@ -148,6 +148,8 @@ public partial class World : IDisposable
         MoveEntitySlot(ref slot, srcChunk, dstChunk);
 
         events.GetOnComponentAdded<T>()?.Invoke(entity, ref dstReference);
+
+        return true;
     }
 
     public void AddComponent(Entity entity, ReadOnlySpan<ComponentType> componentTypes)
@@ -173,13 +175,6 @@ public partial class World : IDisposable
         {
             events.GetCallComponentAddedHandler(componentType)?.Invoke(this, entity);
         }
-    }
-
-    public void RemoveComponent<T>(Entity entity)
-        where T : unmanaged
-    {
-        RemoveComponentCore(entity, out T component);
-        events.GetOnComponentRemoved<T>()?.Invoke(entity, ref component);
     }
 
     public void RemoveComponent(Entity entity, ReadOnlySpan<ComponentType> componentTypes)
@@ -238,7 +233,13 @@ public partial class World : IDisposable
         }
     }
 
-    void RemoveComponentCore<T>(Entity entity, out T component)
+    public bool RemoveComponent<T>(Entity entity)
+        where T : unmanaged
+    {
+        return RemoveComponent<T>(entity, out _);
+    }
+
+    public bool RemoveComponent<T>(Entity entity, out T component)
         where T : unmanaged
     {
         ThrowIfDisposed();
@@ -246,7 +247,8 @@ public partial class World : IDisposable
         ref var slot = ref entityStorage.GetSlot(entity);
         if (!slot.Archetype.HasComponent<T>())
         {
-            ThrowHelper.ThrowComponentHasNotBeenAddedToEntity(typeof(T));
+            component = default;
+            return false;
         }
 
         // get component for event call
@@ -270,6 +272,11 @@ public partial class World : IDisposable
         ArchetypeChunk.CopyTo(srcChunk, dstChunk, slot.EntityIndex, dstChunk.Count - 1);
 
         MoveEntitySlot(ref slot, srcChunk, dstChunk);
+
+        // Invoke events
+        events.GetOnComponentRemoved<T>()?.Invoke(entity, ref component);
+
+        return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -329,14 +336,14 @@ public partial class World : IDisposable
         }
     }
 
-    internal void AddComponentManaged<T>(Entity entity, T component)
+    internal bool AddComponentManaged<T>(Entity entity, T component)
         where T : class
     {
         ThrowIfDisposed();
 
         managedComponentStorage.Add(component, out var index);
         var reference = new ManagedComponent<T>(index);
-        AddComponent(entity, reference);
+        return AddComponent(entity, reference);
     }
 
     internal void SetComponentManaged<T>(Entity entity, T component)
@@ -348,23 +355,18 @@ public partial class World : IDisposable
         slot.Archetype.SetComponentManaged(ref slot, component);
     }
 
-    internal void RemoveComponentManaged<T>(Entity entity)
+    internal bool RemoveComponentManaged<T>(Entity entity)
         where T : class
     {
         ThrowIfDisposed();
+        var success = RemoveComponent<ManagedComponent<T>>(entity, out var reference);
 
-        var reference = this.GetComponent<ManagedComponent<T>>(entity);
-        var component = managedComponentStorage.UnsafeGet<T>(reference.Index);
-        RemoveComponentCore<ManagedComponent<T>>(entity, out _);
+        if (success)
+        {
+            managedComponentStorage.RemoveAt(reference.Index);
+        }
 
-        try
-        {
-            events.GetOnComponentRemoved<ManagedComponent<T>>()?.Invoke(entity, ref reference);
-        }
-        finally
-        {
-            managedComponentStorage.RemoveAt(reference);
-        }
+        return success;
     }
 
     internal bool TryGetComponentManaged<T>(Entity entity, [NotNullWhen(true)] out T? component)

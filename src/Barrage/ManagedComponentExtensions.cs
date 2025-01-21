@@ -31,17 +31,17 @@ public static class ManagedComponentExtensions
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void AddComponent<T>(this World world, Entity entity, T component)
+    public static bool AddComponent<T>(this World world, Entity entity, T component)
         where T : class
     {
-        world.AddComponentManaged(entity, component);
+        return world.AddComponentManaged(entity, component);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void RemoveComponent<T>(this World world, Entity entity)
+    public static bool RemoveComponent<T>(this World world, Entity entity)
         where T : class
     {
-        world.RemoveComponentManaged<T>(entity);
+        return world.RemoveComponentManaged<T>(entity);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
