@@ -1,12 +1,20 @@
 namespace Barrage.Tests;
 
-public record struct ComponentA
+public record struct TestComponent
 {
-    public int Foo;
-    public float Bar;
+    public int Value;
 }
 
-public record ManagedComponentA
+public record TestManagedComponent : IDisposable
 {
-    public string Foo = "";
+    public string Value = "";
+
+    bool isDisposed;
+
+    public bool IsDisposed => isDisposed;
+
+    public void Dispose()
+    {
+        isDisposed = true;
+    }
 }

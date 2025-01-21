@@ -8,7 +8,7 @@ namespace Barrage;
 /// </summary>
 /// <typeparam name="T">Element type</typeparam>
 [StructLayout(LayoutKind.Auto)]
-public struct FastListCore<T>
+internal struct FastListCore<T>
 {
     const int InitialCapacity = 8;
 

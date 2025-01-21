@@ -56,6 +56,11 @@ public partial class World : IDisposable
 
         events.OnEntityCreated?.Invoke(entity);
 
+        foreach (var componentType in archetype.GetComponentTypes())
+        {
+            events.GetCallComponentAddedHandler(componentType)?.Invoke(this, entity);
+        }
+
         return entity;
     }
 
@@ -113,7 +118,7 @@ public partial class World : IDisposable
         return slot.Archetype;
     }
 
-    public void AddComponent<T>(Entity entity, in T component = default)
+    public bool AddComponent<T>(Entity entity, in T component = default)
         where T : unmanaged
     {
         ThrowIfDisposed();
@@ -124,7 +129,7 @@ public partial class World : IDisposable
         if (slot.Archetype.HasComponent<T>())
         {
             slot.Archetype.UnsafeSetComponent(ref slot, component);
-            return;
+            return false;
         }
 
         // Create new archtype
@@ -143,15 +148,114 @@ public partial class World : IDisposable
         MoveEntitySlot(ref slot, srcChunk, dstChunk);
 
         events.GetOnComponentAdded<T>()?.Invoke(entity, ref dstReference);
-    }
-    public void RemoveComponent<T>(Entity entity)
-        where T : unmanaged
-    {
-        RemoveComponentCore(entity, out T component);
-        events.GetOnComponentRemoved<T>()?.Invoke(entity, ref component);
+
+        return true;
     }
 
-    void RemoveComponentCore<T>(Entity entity, out T component)
+    public void AddComponent(Entity entity, ReadOnlySpan<ComponentType> componentTypes)
+    {
+        ThrowIfDisposed();
+
+        ref var slot = ref entityStorage.GetSlot(entity);
+
+        // Create new archtype
+        ReadOnlySpan<ComponentType> newComponents = [.. slot.Archetype.GetComponentTypes(), .. componentTypes];
+        var newArchetype = CreateArchetype(newComponents);
+
+        // Move Entity
+        var srcChunk = slot.GetChunk();
+        var dstChunk = newArchetype.GetOrCreateLastChunk();
+
+        dstChunk.Add(entity);
+        ArchetypeChunk.CopyTo(srcChunk, dstChunk, slot.EntityIndex, dstChunk.Count - 1);
+
+        MoveEntitySlot(ref slot, srcChunk, dstChunk);
+
+        foreach (var componentType in newComponents)
+        {
+            events.GetCallComponentAddedHandler(componentType)?.Invoke(this, entity);
+        }
+    }
+
+    public void RemoveComponent(Entity entity, ReadOnlySpan<ComponentType> componentTypes)
+    {
+        ThrowIfDisposed();
+
+        ref var slot = ref entityStorage.GetSlot(entity);
+        foreach (var type in componentTypes)
+        {
+            if (!slot.Archetype.HasComponent(type))
+            {
+                ThrowHelper.ThrowComponentHasNotBeenAddedToEntity(type.Type);
+            }
+        }
+
+        // Create new archetype
+        using var newComponents = new PooledList<ComponentType>();
+        using var managedComponentsRemoved = new PooledList<ManagedComponent<object>>();
+
+        // 1. Create bitset
+        Span<byte> bitSet = stackalloc byte[ComponentRegistry.Count / 8 + 1];
+        foreach (var type in componentTypes)
+        {
+            var byteIndex = type.Id / 8;
+            var bitOffset = type.Id % 8;
+            bitSet[byteIndex] |= (byte)(1 << bitOffset);
+        }
+
+        // 2. check bitset
+        foreach (var type in slot.Archetype.GetComponentTypes())
+        {
+            var byteIndex = type.Id / 8;
+            var bitOffset = type.Id % 8;
+            if ((bitSet[byteIndex] & (1 << bitOffset)) == 0)
+            {
+                newComponents.Add(type);
+            }
+            else
+            {
+                if (type.IsManagedComponent)
+                {
+                    var managedComponent = Unsafe.Add(ref Unsafe.As<byte, ManagedComponent<object>>(ref slot.GetChunk().GetComponentReference(type)), slot.EntityIndex);
+                    managedComponentsRemoved.Add(managedComponent);
+                }
+            }
+        }
+
+        var newArchetype = CreateArchetype(newComponents.AsSpan());
+
+        // Move entity
+        var srcChunk = slot.GetChunk();
+        var dstChunk = newArchetype.GetOrCreateLastChunk();
+
+        dstChunk.Add(entity);
+        ArchetypeChunk.CopyTo(srcChunk, dstChunk, slot.EntityIndex, dstChunk.Count - 1);
+
+        // Invoke events
+        foreach (var type in componentTypes)
+        {
+            events.GetCallComponentRemovedHandler(type)?.Invoke(this, entity);
+        }
+
+        MoveEntitySlot(ref slot, srcChunk, dstChunk);
+
+        // Remove managed components
+        foreach (var managedComponent in managedComponentsRemoved.AsSpan())
+        {
+            if (managedComponent.HasValue)
+            {
+                managedComponentStorage.RemoveAt(managedComponent.Index);
+            }
+        }
+    }
+
+    public bool RemoveComponent<T>(Entity entity)
+        where T : unmanaged
+    {
+        return RemoveComponent<T>(entity, out _);
+    }
+
+    public bool RemoveComponent<T>(Entity entity, out T component)
         where T : unmanaged
     {
         ThrowIfDisposed();
@@ -159,7 +263,8 @@ public partial class World : IDisposable
         ref var slot = ref entityStorage.GetSlot(entity);
         if (!slot.Archetype.HasComponent<T>())
         {
-            ThrowHelper.ThrowComponentHasNotBeenAddedToEntity(typeof(T));
+            component = default;
+            return false;
         }
 
         // get component for event call
@@ -182,7 +287,12 @@ public partial class World : IDisposable
         dstChunk.Add(entity);
         ArchetypeChunk.CopyTo(srcChunk, dstChunk, slot.EntityIndex, dstChunk.Count - 1);
 
+        // Invoke events
+        events.GetOnComponentRemoved<T>()?.Invoke(entity, ref component);
+
         MoveEntitySlot(ref slot, srcChunk, dstChunk);
+
+        return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -232,7 +342,7 @@ public partial class World : IDisposable
 
         if (slot.Archetype.HasComponent<T>())
         {
-            component = slot.Archetype.UnsafeGetComponent<T>(ref slot);
+            component = slot.Archetype.UnsafeGetComponentRef<T>(ref slot);
             return true;
         }
         else
@@ -242,14 +352,14 @@ public partial class World : IDisposable
         }
     }
 
-    internal void AddComponentManaged<T>(Entity entity, T component)
+    internal bool AddComponentManaged<T>(Entity entity, T component)
         where T : class
     {
         ThrowIfDisposed();
 
         managedComponentStorage.Add(component, out var index);
         var reference = new ManagedComponent<T>(index);
-        AddComponent(entity, reference);
+        return AddComponent(entity, reference);
     }
 
     internal void SetComponentManaged<T>(Entity entity, T component)
@@ -261,18 +371,18 @@ public partial class World : IDisposable
         slot.Archetype.SetComponentManaged(ref slot, component);
     }
 
-    internal void RemoveComponentManaged<T>(Entity entity)
+    internal bool RemoveComponentManaged<T>(Entity entity)
         where T : class
     {
         ThrowIfDisposed();
+        var success = RemoveComponent<ManagedComponent<T>>(entity, out var reference);
 
-        // TODO: optimize
-        var reference = this.GetComponent<ManagedComponent<T>>(entity);
-        var component = managedComponentStorage.UnsafeGet<T>(reference);
-        managedComponentStorage.RemoveAt(reference);
-        RemoveComponentCore<ManagedComponent<T>>(entity, out _);
+        if (success)
+        {
+            managedComponentStorage.RemoveAt(reference.Index);
+        }
 
-        events.GetOnComponentRemoved<T>()?.Invoke(entity, ref component!);
+        return success;
     }
 
     internal bool TryGetComponentManaged<T>(Entity entity, [NotNullWhen(true)] out T? component)
@@ -290,30 +400,6 @@ public partial class World : IDisposable
         return true;
     }
 
-    public bool TryGetComponent(Entity entity, Type type, [NotNullWhen(true)] out object? component)
-    {
-        return ComponentRegistry.GetNonGenericDelegates(type)
-            .TryGetComponent(this, entity, out component);
-    }
-
-    public void SetComponent(Entity entity, object value)
-    {
-        ComponentRegistry.GetNonGenericDelegates(value.GetType())
-            .SetComponent(this, entity, value);
-    }
-
-    public void AddComponent(Entity entity, object value)
-    {
-        ComponentRegistry.GetNonGenericDelegates(value.GetType())
-            .AddComponent(this, entity, value);
-    }
-
-    public void RemoveComponent(Entity entity, Type type)
-    {
-        ComponentRegistry.GetNonGenericDelegates(type)
-            .RemoveComponent(this, entity);
-    }
-
     public bool HasComponent(Entity entity, Type type)
     {
         ThrowIfDisposed();
@@ -325,6 +411,24 @@ public partial class World : IDisposable
     {
         ThrowIfDisposed();
 
+        // Fast duplicate check
+        Span<byte> bitSet = stackalloc byte[ComponentRegistry.Count / 8 + 1];
+        foreach (var type in types)
+        {
+            var byteIndex = type.Id / 8;
+            var bitOffset = type.Id % 8;
+            ref var bitSetRef = ref bitSet[byteIndex];
+
+            if ((bitSetRef & (1 << bitOffset)) == 1)
+            {
+                ThrowHelper.ThrowArchetypeWithDuplicateComponents();
+            }
+            else
+            {
+                bitSetRef |= (byte)(1 << bitOffset);
+            }
+        }
+
         foreach (var archetype in archetypes.AsSpan())
         {
             if (archetype.GetComponentTypes().SequenceEqual(types))
@@ -335,6 +439,7 @@ public partial class World : IDisposable
 
         var newArchetype = new Archetype(managedComponentStorage, types.ToArray());
         archetypes.Add(newArchetype);
+
         return newArchetype;
     }
 
@@ -420,47 +525,58 @@ public partial class World : IDisposable
     public IDisposable SubscribeOnComponentAdded<T>(ComponentEvent<T> handler)
         where T : unmanaged
     {
+        static void CallHandler(World world, Entity entity)
+        {
+            ref var slot = ref world.entityStorage.GetSlot(entity);
+            world.events.GetOnComponentAdded<T>()?.Invoke(entity, ref slot.Archetype.UnsafeGetComponentRef<T>(ref slot));
+        }
+
         events.GetOnComponentAdded<T>() += handler;
+        events.GetCallComponentAddedHandler(typeof(T)) += CallHandler;
+
         return DisposableFactory.Create((world: this, handler), state =>
         {
             state.world.events.GetOnComponentAdded<T>() -= handler;
+            events.GetCallComponentAddedHandler(typeof(T)) -= CallHandler;
         });
     }
 
     internal IDisposable SubscribeOnComponentAddedManaged<T>(ComponentEvent<T> handler)
         where T : class
     {
-        void Handler(Entity entity, ref ManagedComponent<T> componentReference)
+        return SubscribeOnComponentAdded((Entity entity, ref ManagedComponent<T> componentReference) =>
         {
             var component = componentReference.HasValue ? managedComponentStorage.UnsafeGet<T>(componentReference.Index) : null;
             handler(entity, ref component!);
-        }
-
-        events.GetOnComponentAdded<ManagedComponent<T>>() += Handler;
-
-        return DisposableFactory.Create((world: this, (ComponentEvent<ManagedComponent<T>>)Handler), state =>
-        {
-            state.world.events.GetOnComponentAdded<ManagedComponent<T>>() -= Handler;
         });
     }
 
     public IDisposable SubscribeOnComponentRemoved<T>(ComponentEvent<T> handler)
         where T : unmanaged
     {
+        static void CallHandler(World world, Entity entity)
+        {
+            ref var slot = ref world.entityStorage.GetSlot(entity);
+            world.events.GetOnComponentRemoved<T>()?.Invoke(entity, ref slot.Archetype.UnsafeGetComponentRef<T>(ref slot));
+        }
+
         events.GetOnComponentRemoved<T>() += handler;
+        events.GetCallComponentRemovedHandler(typeof(T)) += CallHandler;
+
         return DisposableFactory.Create((world: this, handler), state =>
         {
             state.world.events.GetOnComponentRemoved<T>() -= handler;
+            events.GetCallComponentRemovedHandler(typeof(T)) -= CallHandler;
         });
     }
 
     internal IDisposable SubscribeOnComponentRemovedManaged<T>(ComponentEvent<T> handler)
         where T : class
     {
-        events.GetOnComponentRemoved<T>() += handler;
-        return DisposableFactory.Create((world: this, handler), state =>
+        return SubscribeOnComponentRemoved((Entity entity, ref ManagedComponent<T> componentReference) =>
         {
-            state.world.events.GetOnComponentRemoved<T>() -= handler;
+            var component = componentReference.HasValue ? managedComponentStorage.UnsafeGet<T>(componentReference.Index) : null;
+            handler(entity, ref component!);
         });
     }
 
