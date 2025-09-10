@@ -111,6 +111,74 @@ public partial class World : IDisposable
         events.OnEntityDestroyed?.Invoke(entity);
     }
 
+    public void DestroyEntity(EntityQuery query)
+    {
+        ThrowIfDisposed();
+
+        using var entitiesToDestroy = new PooledList<Entity>();
+        using var managedComponentsToRemove = new PooledList<(ComponentType Type, ManagedComponent<object> Component)>();
+
+        // Collect all entities that match the query
+        foreach (var archetype in Archetypes)
+        {
+            if (!archetype.Match(query)) continue;
+
+            foreach (var chunk in archetype.Chunks)
+            {
+                var entities = chunk.GetEntities();
+                for (int i = 0; i < entities.Length; i++)
+                {
+                    entitiesToDestroy.Add(entities[i]);
+
+                    // Collect managed components for cleanup
+                    foreach (var type in archetype.GetComponentTypes())
+                    {
+                        if (type.IsManagedComponent)
+                        {
+                            var managedComponent = Unsafe.Add(ref Unsafe.As<byte, ManagedComponent<object>>(ref chunk.GetComponentReference(type)), i);
+                            if (managedComponent.HasValue)
+                            {
+                                managedComponentsToRemove.Add((type, managedComponent));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Destroy entities in bulk
+        foreach (var entity in entitiesToDestroy.AsSpan())
+        {
+            ref var slot = ref entityStorage.GetSlot(entity);
+            var chunk = slot.GetChunk();
+
+            if (chunk.Count == 1)
+            {
+                chunk.Clear();
+            }
+            else
+            {
+                chunk.RemoveAtSwapback(slot.EntityIndex, out var swappedEntity);
+                if (entityStorage.Exists(swappedEntity))
+                {
+                    ref var swappedEntitySlot = ref entityStorage.GetSlot(swappedEntity);
+                    swappedEntitySlot.EntityIndex = slot.EntityIndex;
+                }
+            }
+
+            entityStorage.Destroy(entity);
+            events.OnEntityDestroyed?.Invoke(entity);
+        }
+
+        // Clean up managed components
+        foreach (var (type, component) in managedComponentsToRemove.AsSpan())
+        {
+            managedComponentStorage.RemoveAt(component.Index);
+        }
+
+        query.DisposeIfNotPreserved();
+    }
+
     public Archetype GetEntityArchetype(Entity entity)
     {
         ThrowIfDisposed();
@@ -324,6 +392,293 @@ public partial class World : IDisposable
         slot.Archetype.SetComponent(ref slot, component);
     }
 
+    public void AddComponent<T>(EntityQuery query, in T component = default)
+        where T : unmanaged
+    {
+        ThrowIfDisposed();
+
+        if (typeof(T) == typeof(Entity)) ThrowHelper.ThrowCannotAddEntityAsComponent();
+
+        var componentType = ComponentRegistry.GetComponentTypeUnmanaged<T>();
+        using var entitiesToUpdate = new PooledList<Entity>();
+
+        // First pass: collect entities that need updating
+        foreach (var archetype in Archetypes)
+        {
+            if (!archetype.Match(query)) continue;
+            if (archetype.HasComponent<T>()) continue; // Skip if already has component
+
+            foreach (var chunk in archetype.Chunks)
+            {
+                var entities = chunk.GetEntities();
+                for (int i = 0; i < entities.Length; i++)
+                {
+                    entitiesToUpdate.Add(entities[i]);
+                }
+            }
+        }
+
+        // Second pass: process each entity individually
+        foreach (var entity in entitiesToUpdate.AsSpan())
+        {
+            // Call the original single-entity AddComponent method
+            AddComponent<T>(entity, component);
+        }
+
+        query.DisposeIfNotPreserved();
+    }
+
+    public void AddComponent(EntityQuery query, ReadOnlySpan<ComponentType> componentTypes)
+    {
+        ThrowIfDisposed();
+
+        using var entitiesToUpdate = new PooledList<(Entity Entity, Archetype NewArchetype)>();
+
+        // First pass: collect entities and determine new archetypes
+        foreach (var archetype in Archetypes)
+        {
+            if (!archetype.Match(query)) continue;
+
+            // Check if any of the components are missing
+            bool needsUpdate = false;
+            foreach (var componentType in componentTypes)
+            {
+                if (!archetype.HasComponent(componentType))
+                {
+                    needsUpdate = true;
+                    break;
+                }
+            }
+
+            if (!needsUpdate) continue;
+
+            // Create new archetype with the additional components
+            ReadOnlySpan<ComponentType> newComponents = [.. archetype.GetComponentTypes(), .. componentTypes];
+            var newArchetype = CreateArchetype(newComponents);
+
+            foreach (var chunk in archetype.Chunks)
+            {
+                var entities = chunk.GetEntities();
+                for (int i = 0; i < entities.Length; i++)
+                {
+                    entitiesToUpdate.Add((entities[i], newArchetype));
+                }
+            }
+        }
+
+        // Second pass: move entities to new archetypes
+        foreach (var (entity, newArchetype) in entitiesToUpdate.AsSpan())
+        {
+            ref var slot = ref entityStorage.GetSlot(entity);
+            var srcChunk = slot.GetChunk();
+            var dstChunk = newArchetype.GetOrCreateLastChunk();
+
+            dstChunk.Add(entity);
+            ArchetypeChunk.CopyTo(srcChunk, dstChunk, slot.EntityIndex, dstChunk.Count - 1);
+
+            MoveEntitySlot(ref slot, srcChunk, dstChunk);
+
+            foreach (var componentType in componentTypes)
+            {
+                events.GetCallComponentAddedHandler(componentType)?.Invoke(this, entity);
+            }
+        }
+
+        query.DisposeIfNotPreserved();
+    }
+
+    /// <summary>
+    /// Removes a component from all entities matching the specified query.
+    /// </summary>
+    public void RemoveComponent<T>(EntityQuery query)
+        where T : unmanaged
+    {
+        ThrowIfDisposed();
+
+        var componentType = ComponentRegistry.GetComponentTypeUnmanaged<T>();
+        using var entitiesToUpdate = new PooledList<(Entity Entity, Archetype NewArchetype, T ComponentValue)>();
+        using var managedComponentsToRemove = new PooledList<ManagedComponent<object>>();
+
+        // First pass: collect entities and determine new archetypes
+        foreach (var archetype in Archetypes)
+        {
+            if (!archetype.Match(query)) continue;
+            if (!archetype.HasComponent<T>()) continue; // Skip if doesn't have component
+
+            // Create new archetype without the component
+            using var newComponents = new PooledList<ComponentType>();
+            foreach (var type in archetype.GetComponentTypes())
+            {
+                if (type != componentType) newComponents.Add(type);
+            }
+
+            var newArchetype = CreateArchetype(newComponents.AsSpan());
+
+            foreach (var chunk in archetype.Chunks)
+            {
+                var entities = chunk.GetEntities();
+                var componentArray = chunk.GetComponentArray<T>();
+
+                for (int i = 0; i < entities.Length; i++)
+                {
+                    entitiesToUpdate.Add((entities[i], newArchetype, componentArray[i]));
+                }
+            }
+        }
+
+        // Second pass: move entities to new archetypes
+        foreach (var (entity, newArchetype, componentValue) in entitiesToUpdate.AsSpan())
+        {
+            ref var slot = ref entityStorage.GetSlot(entity);
+            var srcChunk = slot.GetChunk();
+            var dstChunk = newArchetype.GetOrCreateLastChunk();
+
+            dstChunk.Add(entity);
+            ArchetypeChunk.CopyTo(srcChunk, dstChunk, slot.EntityIndex, dstChunk.Count - 1);
+
+            MoveEntitySlot(ref slot, srcChunk, dstChunk);
+
+            // Invoke event with the removed component value
+            var removedComponentValue = componentValue;
+            events.GetOnComponentRemoved<T>()?.Invoke(entity, ref removedComponentValue);
+        }
+
+        query.DisposeIfNotPreserved();
+    }
+
+    /// <summary>
+    /// Sets the component value for all entities matching the specified query that already have the component.
+    /// </summary>
+    public void SetComponent<T>(EntityQuery query, in T component)
+        where T : unmanaged
+    {
+        ThrowIfDisposed();
+
+        // Update all entities that match the query and have the component
+        foreach (var archetype in Archetypes)
+        {
+            if (!archetype.Match(query)) continue;
+            if (!archetype.HasComponent<T>()) continue; // Skip if doesn't have component
+
+            foreach (var chunk in archetype.Chunks)
+            {
+                var componentArray = chunk.GetComponentArray<T>();
+
+                for (int i = 0; i < chunk.Count; i++)
+                {
+                    componentArray[i] = component;
+                }
+            }
+        }
+
+        query.DisposeIfNotPreserved();
+    }
+
+    /// <summary>
+    /// Removes multiple components from all entities matching the specified query.
+    /// </summary>
+    public void RemoveComponent(EntityQuery query, ReadOnlySpan<ComponentType> componentTypes)
+    {
+        ThrowIfDisposed();
+
+        using var entitiesToUpdate = new PooledList<(Entity Entity, Archetype NewArchetype)>();
+        using var managedComponentsToRemove = new PooledList<(ComponentType Type, ManagedComponent<object> Component)>();
+
+        // Create bitset for removal once
+        Span<byte> bitSet = stackalloc byte[ComponentRegistry.Count / 8 + 1];
+        foreach (var type in componentTypes)
+        {
+            var byteIndex = type.Id / 8;
+            var bitOffset = type.Id % 8;
+            bitSet[byteIndex] |= (byte)(1 << bitOffset);
+        }
+
+        // First pass: collect entities and determine new archetypes
+        foreach (var archetype in Archetypes)
+        {
+            if (!archetype.Match(query)) continue;
+
+            // Check if any of the components exist
+            bool hasAnyComponent = false;
+            foreach (var componentType in componentTypes)
+            {
+                if (archetype.HasComponent(componentType))
+                {
+                    hasAnyComponent = true;
+                    break;
+                }
+            }
+
+            if (!hasAnyComponent) continue;
+
+            // Create new archetype without the specified components
+            using var newComponents = new PooledList<ComponentType>();
+            foreach (var type in archetype.GetComponentTypes())
+            {
+                var byteIndex = type.Id / 8;
+                var bitOffset = type.Id % 8;
+                if ((bitSet[byteIndex] & (1 << bitOffset)) == 0)
+                {
+                    newComponents.Add(type);
+                }
+            }
+
+            var newArchetype = CreateArchetype(newComponents.AsSpan());
+
+            foreach (var chunk in archetype.Chunks)
+            {
+                var entities = chunk.GetEntities();
+                for (int i = 0; i < entities.Length; i++)
+                {
+                    entitiesToUpdate.Add((entities[i], newArchetype));
+
+                    // Collect managed components for cleanup
+                    foreach (var type in componentTypes)
+                    {
+                        if (archetype.HasComponent(type) && type.IsManagedComponent)
+                        {
+                            var managedComponent = Unsafe.Add(ref Unsafe.As<byte, ManagedComponent<object>>(ref chunk.GetComponentReference(type)), i);
+                            if (managedComponent.HasValue)
+                            {
+                                managedComponentsToRemove.Add((type, managedComponent));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Second pass: move entities to new archetypes
+        foreach (var (entity, newArchetype) in entitiesToUpdate.AsSpan())
+        {
+            ref var slot = ref entityStorage.GetSlot(entity);
+            var srcChunk = slot.GetChunk();
+            var dstChunk = newArchetype.GetOrCreateLastChunk();
+
+            dstChunk.Add(entity);
+            ArchetypeChunk.CopyTo(srcChunk, dstChunk, slot.EntityIndex, dstChunk.Count - 1);
+
+            MoveEntitySlot(ref slot, srcChunk, dstChunk);
+
+            // Invoke events for removed components
+            foreach (var type in componentTypes)
+            {
+                if (slot.Archetype.HasComponent(type))
+                {
+                    events.GetCallComponentRemovedHandler(type)?.Invoke(this, entity);
+                }
+            }
+        }
+
+        // Clean up managed components
+        foreach (var (type, component) in managedComponentsToRemove.AsSpan())
+        {
+            managedComponentStorage.RemoveAt(component.Index);
+        }
+
+        query.DisposeIfNotPreserved();
+    }
+
     public bool HasComponent<T>(Entity entity)
         where T : unmanaged
     {
@@ -350,6 +705,15 @@ public partial class World : IDisposable
             component = default;
             return false;
         }
+    }
+
+    public T GetComponent<T>(Entity entity)
+        where T : unmanaged
+    {
+        ThrowIfDisposed();
+
+        ref var slot = ref entityStorage.GetSlot(entity);
+        return slot.Archetype.GetComponent<T>(ref slot);
     }
 
     internal bool AddComponentManaged<T>(Entity entity, T component)

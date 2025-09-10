@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Barrage
 {
     public partial struct EntityQuery : IDisposable
@@ -39,6 +41,13 @@ namespace Barrage
             {
                 throw new ObjectDisposedException(nameof(EntityQuery));
             }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void DisposeIfNotPreserved()
+        {
+            if (isPreserved) return;
+            Dispose();
         }
     }
 }
