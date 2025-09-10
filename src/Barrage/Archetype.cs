@@ -110,14 +110,14 @@ public sealed class Archetype
         where T : unmanaged
     {
         if (!HasComponent<T>()) ThrowHelper.ThrowComponentHasNotBeenAddedToEntity(typeof(T));
-        return Unsafe.Add(ref Chunks[slot.ChunkIndex].GetComponentArray<T>()[slot.EntityIndex], slot.EntityIndex);
+        return Chunks[slot.ChunkIndex].GetComponentArray<T>()[slot.EntityIndex];
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ref T UnsafeGetComponentRef<T>(ref EntitySlot slot)
         where T : unmanaged
     {
-        return ref Unsafe.Add(ref Chunks[slot.ChunkIndex].GetComponentArray<T>()[slot.EntityIndex], slot.EntityIndex);
+        return ref Chunks[slot.ChunkIndex].GetComponentArray<T>()[slot.EntityIndex];
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
